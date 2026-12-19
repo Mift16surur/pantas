@@ -1,0 +1,347 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ==========================================
+// ENUMS
+// ==========================================
+
+enum Role {
+  ADMIN
+  NAKES
+  GURU_UKS
+}
+
+enum SchoolLevel {
+  TK_PAUD
+  SD
+  SMP
+  SMA_SMK
+}
+
+enum Gender {
+  L
+  P
+}
+
+enum RuleCategory {
+  ANEMIA
+  TRIASE
+  RUJUKAN
+}
+
+enum RuleOperator {
+  LT          // Kurang dari (<)
+  LTE         // Kurang dari sama dengan (<=)
+  GT          // Lebih dari (>)
+  GTE         // Lebih dari sama dengan (>=)
+  BETWEEN     // Di antara minValue & maxValue
+  EQ          // Sama dengan (==)
+}
+
+enum FieldInputType {
+  NUMBER
+  TEXT
+  TEXTAREA
+  SELECT
+  BOOLEAN
+}
+
+enum TtdSource {
+  GURU_SEKOLAH
+  ORANG_TUA
+}
+
+enum TtdStatus {
+  SUDAH_MINUM
+  BELUM
+  TIDAK_HADIR
+}
+
+enum DewormingPeriod {
+  FEBRUARI
+  AGUSTUS
+}
+
+enum DewormingStatus {
+  SUDAH
+  BELUM
+  TUNDA
+}
+
+// ==========================================
+// AUTH & SEKOLAH
+// ==========================================
+
+model User {
+  id           String   @id @default(cuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         Role
+  schoolId     String?  @unique // 1 akun Guru/UKS per sekolah; null untuk Nakes
+  school       School?  @relation(fields: [schoolId], references: [id], onDelete: SetNull)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  screenings    Screening[]
+  ttdActivities TtdActivity[]
+  dewormingLogs DewormingLog[]
+
+  @@map("users")
+}
+
+model School {
+  id        String      @id @default(cuid())
+  npsn      String?     @unique
+  name      String
+  level     SchoolLevel
+  address   String?
+  village   String?
+  ttdDay    String?     // Contoh: "JUMAT" (khusus SMP/SMA_SMK)
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  user          User?
+  students      Student[]
+  ttdActivities TtdActivity[]
+
+  @@map("schools")
+}
+
+model Student {
+  id        String   @id @default(cuid())
+  schoolId  String
+  school    School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  nik       String   @unique
+  name      String
+  birthDate DateTime @db.Date
+  gender    Gender
+  className String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  screenings    Screening[]
+  ttdLogs       TtdStudentLog[]
+  dewormingLogs DewormingLog[]
+
+  @@index([nik, birthDate])
+  @@index([schoolId, className])
+  @@map("students")
+}
+
+// ==========================================
+// MASTER DINAMIS (Diatur Bidan / Perawat)
+// ==========================================
+
+model MasterRule {
+  id             String       @id @default(cuid())
+  category       RuleCategory
+  name           String       // Contoh: "Anemia Sedang Rematri"
+  fieldKey       String       // Mengacu ke key di form skrining, contoh: "hb", "systolic"
+  levelTarget    SchoolLevel? // null = berlaku semua jenjang
+  genderTarget   Gender?      // null = berlaku L & P
+  operator       RuleOperator
+  minValue       Float?
+  maxValue       Float?
+  textValue      String?      // Jika operator EQ berbasis teks
+  statusLabel    String       // Contoh: "Anemia Sedang", "Perlu Rujukan"
+  colorBadge     String       @default("amber") // green | amber | red | blue
+  recommendation String?      // Saran tindakan untuk guru/orang tua
+  priority       Int          @default(0) // Urutan evaluasi (tertinggi dievaluasi duluan)
+  isActive       Boolean      @default(true)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@map("master_rules")
+}
+
+model ScreeningFormItem {
+  id          String         @id @default(cuid())
+  level       SchoolLevel
+  fieldName   String         // Label di form, contoh: "Kadar Hemoglobin (Hb)"
+  fieldKey    String         // Key di JSONB, contoh: "hb"
+  inputType   FieldInputType
+  unit        String?        // Contoh: "g/dL", "mmHg", "cm", "kg"
+  optionsJson Json?          // Opsi jika inputType = SELECT, misal ["Normal", "Karies"]
+  isRequired  Boolean        @default(false)
+  orderIndex  Int            @default(0)
+  isActive    Boolean        @default(true)
+
+  @@unique([level, fieldKey])
+  @@map("screening_form_items")
+}
+
+// ==========================================
+// PEMERIKSAAN & TUMBUH KEMBANG (Z-SCORE WHO)
+// ==========================================
+
+model Screening {
+  id              String   @id @default(cuid())
+  studentId       String
+  student         Student  @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  examinedById    String
+  examinedBy      User     @relation(fields: [examinedById], references: [id])
+  examinedAt      DateTime @default(now())
+
+  // Pengukuran dasar untuk Z-Score WHO
+  ageMonths       Int
+  heightCm        Float
+  weightKg        Float
+  zScoreTbU       Float?   // Tinggi Badan / Umur
+  zScoreBbU       Float?   // Berat Badan / Umur
+  zScoreImtU      Float?   // Indeks Massa Tubuh / Umur
+  nutritionStatus String?  // Normal, Stunting, Kurus, Gemuk, dll.
+
+  // Hasil evaluasi dinamis dari MasterRule
+  triageStatus    String?  // Hijau / Kuning / Merah atau label kustom
+  anemiaStatus    String?  // Normal / Anemia Ringan / Sedang / Berat
+  needsReferral   Boolean  @default(false)
+  referralNote    String?
+
+  // Nilai item pemeriksaan dinamis per jenjang
+  // Contoh: { "lingkar_kepala": 50, "hb": 11.2, "tensi": "110/70", "gigi": "Karies", "mata": "Normal", "keluhan": "-" }
+  dynamicValues   Json?
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([studentId, examinedAt])
+  @@map("screenings")
+}
+
+// ==========================================
+// PEMANTAUAN TABLET TAMBAH DARAH (REMATRI)
+// ==========================================
+
+model TtdActivity {
+  id           String     @id @default(cuid())
+  schoolId     String
+  school       School     @relation(fields: [schoolId], references: [id], onDelete: Cascade)
+  uploadedById String
+  uploadedBy   User       @relation(fields: [uploadedById], references: [id])
+  activityDate DateTime   @db.Date
+  weekNumber   Int
+  month        Int
+  year         Int
+  notes        String?
+  isSubmitted  Boolean    @default(false) // True hanya jika foto >= 3
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  photos      TtdPhoto[]
+  studentLogs TtdStudentLog[]
+
+  @@index([schoolId, year, month])
+  @@map("ttd_activities")
+}
+
+model TtdPhoto {
+  id         String      @id @default(cuid())
+  activityId String
+  activity   TtdActivity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  photoUrl   String      // URL dari Cloudinary
+  publicId   String?     // ID file di Cloudinary untuk hapus jika perlu
+  uploadedAt DateTime    @default(now())
+
+  @@map("ttd_photos")
+}
+
+model TtdStudentLog {
+  id         String       @id @default(cuid())
+  studentId  String
+  student    Student      @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  activityId String?      // Null jika check-in mandiri dari Portal Orang Tua
+  activity   TtdActivity? @relation(fields: [activityId], references: [id], onDelete: SetNull)
+  date       DateTime     @db.Date
+  source     TtdSource
+  status     TtdStatus
+  notes      String?
+  createdAt  DateTime     @default(now())
+
+  @@index([studentId, date])
+  @@map("ttd_student_logs")
+}
+
+// ==========================================
+// PEMANTAUAN OBAT CACING TK/PAUD (2X SETAHUN)
+// ==========================================
+
+model DewormingSchedule {
+  id            String          @id @default(cuid())
+  year          Int
+  period        DewormingPeriod // FEBRUARI atau AGUSTUS
+  scheduledDate DateTime        @db.Date
+  isActive      Boolean         @default(true)
+  createdAt     DateTime        @default(now())
+
+  logs DewormingLog[]
+
+  @@unique([year, period])
+  @@map("deworming_schedules")
+}
+
+model DewormingLog {
+  id           String            @id @default(cuid())
+  scheduleId   String
+  schedule     DewormingSchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+  studentId    String
+  student      Student           @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  recordedById String?
+  recordedBy   User?             @relation(fields: [recordedById], references: [id])
+  givenAt      DateTime?         @db.Date
+  status       DewormingStatus   @default(BELUM)
+  notes        String?
+  updatedAt    DateTime          @updatedAt
+
+  @@unique([scheduleId, studentId])
+  @@map("deworming_logs")
+}
+
+// ==========================================
+// RBAC (ROLE-BASED ACCESS CONTROL)
+// ==========================================
+
+model RolePermission {
+  id         String   @id @default(cuid())
+  role       Role
+  moduleKey  String   // schools | students | screenings | masters | ttd | deworming | export
+  moduleName String
+  canView    Boolean  @default(true)
+  canCreate  Boolean  @default(false)
+  canEdit    Boolean  @default(false)
+  canDelete  Boolean  @default(false)
+  updatedAt  DateTime @updatedAt
+
+  @@unique([role, moduleKey])
+  @@map("role_permissions")
+}
+
+// ==========================================
+// PROFIL PUSKESMAS & SAMBUTAN BERANDA
+// ==========================================
+
+model PuskesmasProfile {
+  id             String   @id @default("default")
+  puskesmasName  String
+  tagline        String?
+  address        String?
+  phone          String?
+  leaderName     String
+  leaderTitle    String
+  leaderPhotoUrl String?
+  welcomeMessage String
+  vision         String
+  missionsJson   Json     // Array of strings
+  updatedAt      DateTime @updatedAt
+
+  @@map("puskesmas_profiles")
+}
